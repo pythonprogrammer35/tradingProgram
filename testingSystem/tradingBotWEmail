@@ -1,0 +1,164 @@
+import requests
+from datetime import date, timedelta
+from dotenv import load_dotenv
+import imaplib
+
+from twilio.rest import Client
+import os
+
+import smtplib
+from email.mime.text import MIMEText
+from dotenv import load_dotenv
+import email
+from email.header import decode_header
+
+load_dotenv()
+
+botEmail = os.getenv("BOT_EMAIL")
+botAppPassword = os.getenv("BOT_APP_PASSWORD")
+authorizedSender = os.getenv("AUTHORIZED_SENDER")
+
+
+
+def sendSaleUpdate(operation: str, ticker: str, price: float, atr: float, profitLoss=None):
+    # Email account settings
+    SENDER_EMAIL = botEmail
+    #move this to a file when you put on github
+    APP_PASSWORD = botAppPassword
+
+    # Your recipient phone address
+    RECIPIENT_SMS_EMAIL = authorizedSender
+    subject = "Trading update"
+
+    if(operation == "BUY"):
+        body = "Bought "
+    else:
+        body = "Sold "
+    body += f"{ticker} at {price} with atr of {atr}"
+    if(operation == "SELL"):
+        if(profitLoss > 0):
+            body += f" for a Profit of {profitLoss}"
+        else:
+            body += f" for a Loss of {profitLoss}"
+    msg = MIMEText(body)
+    msg["From"] = SENDER_EMAIL
+    msg["To"] = RECIPIENT_SMS_EMAIL
+    msg["Subject"] = subject
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        server.login(SENDER_EMAIL, APP_PASSWORD)
+        server.sendmail(SENDER_EMAIL, RECIPIENT_SMS_EMAIL, msg.as_string())
+
+    print("Email sent!")
+
+def sendNotification(text: str):
+    SENDER_EMAIL = botEmail
+    #move this to a file when you put on github
+    APP_PASSWORD = botAppPassword
+
+    # Your recipient phone address
+    RECIPIENT_SMS_EMAIL = authorizedSender
+    subject = "Trading bot response"
+    body = text
+    msg = MIMEText(body)
+    msg["From"] = SENDER_EMAIL
+    msg["To"] = RECIPIENT_SMS_EMAIL
+    msg["Subject"] = subject
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        server.login(SENDER_EMAIL, APP_PASSWORD)
+        server.sendmail(SENDER_EMAIL, RECIPIENT_SMS_EMAIL, msg.as_string())
+
+    print("Email sent!")
+
+def check_email_commands() -> list[str]:
+    """Checks for unread emails from AUTHORIZED_SENDER and returns parsed commands."""
+    commands = []
+    
+    try:
+        with imaplib.IMAP4_SSL("imap.gmail.com", 993) as mail:
+            mail.login(botEmail, botAppPassword)
+            mail.select("inbox")
+
+            #fetch unread emails from personal address
+            search_criteria = f'(UNSEEN FROM "{authorizedSender}")'
+            status, messages = mail.search(None, search_criteria)
+
+            if status != "OK" or not messages[0]:
+                return commands
+
+            for msg_id in messages[0].split():
+                # Fetching RFC822 automatically marks the email as Seen
+                _, msg_data = mail.fetch(msg_id, "(RFC822)")
+                raw_email = msg_data[0][1]
+                msg = email.message_from_bytes(raw_email)
+
+                # Decode subject line (e.g., "PAUSE", "STATUS", "SELL NVDA")
+                subject, encoding = decode_header(msg["Subject"])[0]
+                if isinstance(subject, bytes):
+                    subject = subject.decode(encoding or "utf-8")
+
+                # Extract plain-text body as fallback if subject is empty
+                body = ""
+                if msg.is_multipart():
+                    for part in msg.walk():
+                        if part.get_content_type() == "text/plain":
+                            body = part.get_payload(decode=True).decode("utf-8", errors="ignore")
+                            break
+                else:
+                    body = msg.get_payload(decode=True).decode("utf-8", errors="ignore")
+
+                # Prefer subject if present, otherwise use first line of body
+                raw_cmd = subject.strip()
+                if raw_cmd:
+                    commands.append(raw_cmd.upper())
+
+    except Exception as e:
+        print(f"[IMAP Error] Failed to check commands: {e}")
+
+    return commands
+
+def handleCommands(bot_state: dict):
+    commands = check_email_commands()
+
+    for command in commands:
+        command = command.replace(" ", "")
+        if(command == "FREEZE"):
+            if(bot_state["FROZEN"] == False):
+                bot_state["FROZEN"] == True
+                sendNotification("Roger Frozen")
+            else:
+                sendNotification("Already Frozen")
+        if(command == "UNFREEZE"):
+            if(bot_state["FROZEN"] == True):
+                bot_state["FROZEN"] == False
+                sendNotification("Roger Unfrozen")
+            else:
+                sendNotification("Already Unfrozen")
+        if("STOP:" in command):
+            com, target = command.split(":")
+            
+            if(target not in bot_state["STOPPED STOCKS"]):
+                bot_state["STOPPED STOCKS"][target] = 1
+                sendNotification(f"Roger Stopped {target}")
+            else:
+                sendNotification(f"Stock {target} already frozen")
+        if("GO:" in command):
+            com, target = command.split(":")
+            if(target in bot_state["STOPPED STOCKS"]):
+                del bot_state["STOPPED STOCKS"][target]
+                sendNotification(f"Roger Stopped {target}")
+            else:
+                sendNotification(f"{target} not found")
+    return bot_state
+
+#sendNotification("SELL", "NVDA", 149.1, 0.67, -2)
+print(check_email_commands())
+
+bot_state = {
+    "FROZEN": False,
+    "STOPPED STOCKS": {}
+}
+prev_botState = None
+while(True):
+    bot_state = handleCommands(bot_state)
